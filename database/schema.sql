@@ -1,0 +1,20 @@
+-- Schema tham chiếu, chỉ dùng DB mới; ưu tiên export production.
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,title TEXT,status TEXT DEFAULT 'pending',due_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS reminders(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,message TEXT,remind_at TEXT,repeat_type TEXT DEFAULT 'once',active INTEGER DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,role TEXT,content TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS settings(user_id TEXT PRIMARY KEY,timezone TEXT DEFAULT 'Asia/Ho_Chi_Minh',city TEXT DEFAULT 'Hai Phong',morning_time TEXT DEFAULT '07:00',evening_time TEXT DEFAULT '22:00');
+CREATE TABLE IF NOT EXISTS api_usage(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,model TEXT NOT NULL,input_tokens INTEGER DEFAULT 0,cached_tokens INTEGER DEFAULT 0,output_tokens INTEGER DEFAULT 0,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS daily_checkins (user_id TEXT NOT NULL, kind TEXT NOT NULL, clock TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_day TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,kind));
+CREATE TABLE IF NOT EXISTS agent_memory(user_id TEXT,key TEXT,value TEXT,PRIMARY KEY(user_id,key));
+CREATE TABLE IF NOT EXISTS agent_alerts(user_id TEXT,task_id INTEGER,kind TEXT,PRIMARY KEY(user_id,task_id,kind));
+CREATE TABLE IF NOT EXISTS agent_options(user_id TEXT PRIMARY KEY,alerts INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pro_options(user_id TEXT PRIMARY KEY, enabled INTEGER DEFAULT 0, start_clock TEXT DEFAULT '09:00', end_clock TEXT DEFAULT '18:00', last_ping INTEGER DEFAULT 0, week_key TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS pro_tasks(user_id TEXT, task_id INTEGER, progress INTEGER DEFAULT 0, priority INTEGER DEFAULT 1, next_ping INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, PRIMARY KEY(user_id,task_id));
+CREATE TABLE IF NOT EXISTS habit_options(user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, last_week TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS habit_events(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,task_id INTEGER NOT NULL,kind TEXT NOT NULL,at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS habit_events_user_at ON habit_events(user_id,at);
+CREATE TABLE IF NOT EXISTS v9_task_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,task_id INTEGER NOT NULL,kind TEXT NOT NULL,old_title TEXT,old_status TEXT,old_due TEXT,old_created TEXT,new_status TEXT,new_due TEXT,undone INTEGER DEFAULT 0);
+CREATE TRIGGER IF NOT EXISTS v9_task_delete AFTER DELETE ON tasks BEGIN INSERT INTO v9_task_audit(user_id,task_id,kind,old_title,old_status,old_due,old_created) VALUES(OLD.user_id,OLD.id,'delete',OLD.title,OLD.status,OLD.due_at,OLD.created_at); END;
+CREATE TRIGGER IF NOT EXISTS v9_task_update AFTER UPDATE ON tasks WHEN OLD.status IS NOT NEW.status OR OLD.due_at IS NOT NEW.due_at BEGIN INSERT INTO v9_task_audit(user_id,task_id,kind,old_title,old_status,old_due,old_created,new_status,new_due) VALUES(OLD.user_id,OLD.id,'update',OLD.title,OLD.status,OLD.due_at,OLD.created_at,NEW.status,NEW.due_at); END;
+CREATE TABLE IF NOT EXISTS v92_pending(user_id TEXT PRIMARY KEY, token TEXT NOT NULL, task_id INTEGER NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL, due TEXT, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS price_alerts10(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,asset TEXT NOT NULL,op TEXT NOT NULL,target REAL NOT NULL,active INTEGER NOT NULL DEFAULT 1);
