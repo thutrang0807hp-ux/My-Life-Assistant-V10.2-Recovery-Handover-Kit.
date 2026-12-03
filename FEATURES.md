@@ -1,0 +1,15 @@
+# Chức năng và giới hạn
+- Công việc: /tasks, /add, /done, /delete; /plan, /weekly; ngôn ngữ tự nhiên; chống trùng tên việc pending ở safeAdd. /weekly là tổng quan, không phải báo cáo tuần theo lịch sử đầy đủ.
+- Lịch nhắc: /reminders, /remind, /daily, /cancel; nhắc một lần hoặc hằng ngày. Thử “Sau 2 phút nhắc tao kiểm tra video”.
+- Báo cáo: /checkin, /morning, /evening. “Bật báo cáo hằng ngày”, “Đổi giờ kế hoạch buổi sáng sang 6h”, “Đổi giờ tổng kết buổi tối sang 22h”. Mặc định 07:00/22:00, chưa bật nếu không có row enabled. Giờ thực tế phải kiểm tra D1/bot. Báo cáo tối đếm toàn bộ danh sách, không riêng ngày; Cron phải chạy đúng phút, không có catch-up tổng quát.
+- Nhắc chủ động: “Bật nhắc việc chủ động”, “Giờ nhắc việc 09:00-18:00”, /proactive; progress/priority, nút done/doing/snooze. Cảnh báo deadline: “Bật cảnh báo công việc”, /alerts.
+- Thói quen: “Bật học thói quen”, /habits, /habits_clear; thống kê sự kiện nút trong 14 ngày, báo cáo thứ Hai 09:00; không tự đổi lịch.
+- Memory: /memory; /reset xóa lịch sử chat, không coi là xóa toàn bộ dữ liệu cá nhân.
+- Thị trường: /gold, /usd, /market; /weather, /news. Vàng trong nước đ/chỉ, USD VCB; kiểm tra nguồn trước khi dùng để giao dịch. “Cảnh báo vàng trên 15000000”, “Cảnh báo USD dưới 26000”, /pricealerts; SJC bán ra, USD VCB bán ra, một lần, kiểm tra mỗi 15 phút.
+- Web: “Tìm Internet tin tức AI hôm nay”, /web <query>; yêu cầu web_search, trả URL khi API có citation.
+- Voice: tối đa 120 giây/3 MB, tiếng Việt; hiển thị transcript rồi chuyển vào handleMessage; một số câu tìm tin tự chuyển sang Tìm Internet. Không tự xử lý transcript bắt đầu bằng slash hoặc xác nhận/đồng ý/ok/bỏ qua/hủy bỏ. Test thực tế sau deploy còn thiếu.
+- Ảnh/PDF: tối đa 3 MB; phân tích nội dung, không tự ghi task/deadline từ file.
+- Xóa/đổi deadline: propose92 lưu snapshot, token 5 phút, nút s101 xác nhận/hủy; kiểm tra dữ liệu thay đổi. /undo hoàn tác task update/delete gần nhất nếu còn phù hợp. Không giả định mọi đường ghi đều có xác nhận: kiểm tra riêng /delete, Mini App và các tool agent trước khi sửa.
+- Menu: “Mở menu”, “Cập nhật menu”; nhóm chức năng và gợi ý slash tiếng Việt. Mini App chung D1 với chat.
+- Chi phí: /usage, /usage_week, /usage_month; ước tính theo giá hardcode, không phải hóa đơn thực. Voice và phí web tool có thể chưa được tính đủ.
+- Backup: /backup hoặc “Sao lưu dữ liệu” gửi JSON một phần, không thay thế export D1.
