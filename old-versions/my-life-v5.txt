@@ -1,0 +1,767 @@
+
+  const MODEL = "gpt-6-luna";
+  const TZ = "Asia/Ho_Chi_Minh";
+
+  export default {
+    async fetch(request, env, ctx) {
+      const path = new URL(request.url).pathname;
+      if (path === "/app" && request.method === "GET") return new Response(APP_HTML, {headers: {"Content-Type":"text/html; charset=utf-8", "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff"}});
+      if (path === "/app/api") return appApi(request, env);
+
+      if (request.method !== "POST") {
+        return new Response(
+    env.DB ? "Database connected" : "Database missing"
+  );
+      }
+
+      if (!env.WEBHOOK_SECRET ||
+          request.headers.get("X-Telegram-Bot-Api-Secret-Token")
+          !== env.WEBHOOK_SECRET) {
+        return new Response("Unauthorized", { status: 403 });
+      }
+
+      const update = await request.json();
+      const msg = update.message;
+
+      if (!msg?.text || msg.chat.type !== "private" ||
+          String(msg.from.id) !== env.ALLOWED_USER_ID) {
+        return new Response("OK");
+      }
+
+      ctx.waitUntil(handleMessage(msg, env).catch(async (error) => {
+    console.error(error.message);
+    await send(env, msg.chat.id, "Lỗi chi tiết: " + error.message);
+  }));
+
+      return new Response("OK");
+    },
+
+    async scheduled(event, env, ctx) {
+      ctx.waitUntil(Promise.allSettled([checkReminders(env), checkDaily(env)]).then(results => { for (const r of results) if(r.status === "rejected") console.error("Scheduled job failed", r.reason?.message); }));
+    }
+  };
+
+  const QUICK_MENU = {
+    keyboard: [
+      ["📋 Công việc", "🔔 Lịch nhắc", "🌤 Thời tiết"],
+      ["🟡 Vàng", "💵 USD", "📰 Tin tức"],
+      ["📊 Thị trường", "💰 Chi phí", "❔ Trợ giúp"]
+    ],
+    resize_keyboard: true,
+    one_time_keyboard: true,
+    is_persistent: false
+  };
+  const QUICK_COMMANDS = new Map([
+    ["📋 Công việc", "/tasks"], ["🔔 Lịch nhắc", "/reminders"],
+    ["🌤 Thời tiết", "/weather"], ["🟡 Vàng", "/gold"],
+    ["💵 USD", "/usd"], ["📰 Tin tức", "/news"],
+    ["📊 Thị trường", "/market"], ["💰 Chi phí", "/usage"],
+    ["❔ Trợ giúp", "/help"]
+  ]);
+
+  async function send(env, chatId, text, markup) {
+    const parts = text.match(/[\s\S]{1,1900}/gu) || [];
+    for (const [index, part] of parts.entries()) {
+      const res = await fetch(
+        `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: part,
+            ...(markup && index === parts.length - 1 ? {reply_markup: markup} : {})
+          })
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error("Telegram send failed");
+      }
+    }
+  }
+
+// Local intent routing: only explicit patterns trigger actions.
+function naturalIntent(raw, now = Date.now()) {
+  const t = raw.trim().replace(/\s+/g, ' ');
+  const q = t.toLowerCase().replace(/[?!.]+$/, '').trim();
+  const add = t.match(/^(?:thêm (?:công )?việc|tạo công việc)\s*[:：]?\s+(.+)$/i);
+  if (add) return {command:'/add '+add[1]};
+  const reminder = t.match(/^(?:(mai|ngày mai|hôm nay|mỗi ngày|hằng ngày|hàng ngày)\s+)?(?:lúc\s+)?(\d{1,2})(?:h(?:(\d{1,2}))?|:(\d{2})|\s*giờ(?:\s+(\d{1,2})\s*phút)?)\s+nhắc(?:\s+(?:tao|tôi|mình|em))?\s+(.+)$/i);
+  if (reminder) {
+    const [,day,h,a,b,c,message] = reminder;
+    const hour=Number(h), minute=Number(a||b||c||0);
+    if(hour>23||minute>59) return {error:'Giờ không hợp lệ.'};
+    const d=(day||'').toLowerCase();
+    const daily=/^(mỗi|hằng|hàng) ngày$/.test(d);
+    const local=new Date(now+7*3600000);
+    local.setUTCHours(hour,minute,0,0);
+    if(d==='mai'||d==='ngày mai') local.setUTCDate(local.getUTCDate()+1);
+    let due=local.getTime()-7*3600000;
+    if(due<=now){if(d==='hôm nay')return {error:'Giờ này hôm nay đã qua. Mày muốn đặt lịch ngày mai không?'};due+=86400000;}
+    return {reminder:{message,due,daily}};
+  }
+  const rules=[
+    [/^(?:xem |cho tao xem )?(?:giá vàng|vàng)(?: hôm nay| hiện tại| bây giờ)?(?: bao nhiêu| thế nào| là bao nhiêu)?$/, '/gold'],
+    [/^(?:xem )?(?:tỷ giá usd|tỉ giá usd|giá usd|giá đô|usd)(?: hôm nay| hiện tại)?(?: bao nhiêu| là bao nhiêu)?$/, '/usd'],
+    [/^(?:xem )?(?:thị trường|giá vàng và usd)(?: hôm nay)?$/, '/market'],
+    [/^(?:hôm nay (?:có việc gì|cần làm gì)|(?:xem |danh sách )?công việc(?: hôm nay)?|còn việc gì chưa làm)$/, '/tasks'],
+    [/^(?:xem |danh sách )?lịch nhắc(?: của tao)?$/, '/reminders'],
+    [/^(?:xem )?thời tiết(?: hải phòng)?(?: hôm nay| hiện tại)?(?: thế nào| ra sao)?$/, '/weather'],
+    [/^(?:xem )?tin tức(?: hôm nay| mới nhất)?$/, '/news'],
+    [/^(?:xem )?(?:chi phí ai|chi phí api|hôm nay tốn bao nhiêu token|hôm nay tốn bao nhiêu tiền api)$/, '/usage'],
+    [/^(?:mở |xem )?menu(?: nhanh)?$/, '/menu']
+  ];
+  for(const [pattern,command] of rules) if(pattern.test(q)) return {command};
+  return null;
+}
+
+  async function handleMessage(msg, env) {
+    const id = String(msg.from.id);
+    const raw = msg.text.trim();
+    if (await dailyCommand(raw, env, id)) return;
+    const intent = !raw.startsWith('/') && !QUICK_COMMANDS.has(raw) ? naturalIntent(raw) : null;
+    if(intent?.error) return send(env,msg.chat.id,intent.error);
+    if(intent?.reminder){
+      const {message,due,daily}=intent.reminder;
+      await env.DB.prepare("INSERT INTO reminders (user_id, message, remind_at, repeat_type) VALUES (?, ?, ?, ?)")
+        .bind(id,message,new Date(due).toISOString(),daily?'daily':'once').run();
+      return send(env,msg.chat.id,"⏰ Đã đặt lịch nhắc\n\nNội dung: "+message+"\nThời gian: "+formatDate(due)+"\n"+(daily?'Lặp lại hằng ngày':'Nhắc một lần'));
+    }
+    const text = QUICK_COMMANDS.get(raw) || intent?.command || raw;
+    const [cmd] = text.split(/\s+/);
+    const arg = text.slice(cmd.length).trim();
+    const reply = (t, markup) => send(env, msg.chat.id, t, markup);
+
+    switch (cmd) {
+      case "/menu":
+        return send(env, msg.chat.id, "⚡ Menu nhanh — chọn chức năng bên dưới.", QUICK_MENU);
+      case "/app":
+        return reply("Mở My Life bằng nút Menu trong Telegram. Nếu chưa có nút, hãy cấu hình BotFather.");
+      case "/start":
+      case "/help":
+        return reply(
+          "🤖 MY LIFE - TRỢ LÝ CÁ NHÂN\n\n" +
+          "📋 /today - Công việc cần làm\n" +
+          "➕ /add Nội dung - Thêm việc\n" +
+          "📝 /tasks - Danh sách công việc\n" +
+          "✅ /done ID - Hoàn thành\n" +
+          "🗑 /delete ID - Xóa công việc\n" +
+          "⏰ /remind 08:30 Nội dung\n" +
+          "🔁 /daily 07:00 Nội dung\n" +
+          "🔔 /reminders - Xem lịch nhắc\n" +
+          "❌ /cancel ID - Hủy lịch nhắc\n" +
+          "📱 /app - Mở Mini App qua Menu\n" +
+           "🟡 /gold - Giá vàng\n💵 /usd - Tỷ giá\n📊 /market - Thị trường\n💰 /usage - Chi phí AI\n" +
+           "🌤 /weather - Thời tiết\n" +
+          "📰 /news - Tin tức\n" +
+          "🧠 /reset - Xóa bộ nhớ chat\n\n" +
+          "⚡ /menu - Mở menu nhanh\n" +
+          "📅 /checkin - Cài đặt báo cáo sáng/tối\n" +
+          "💬 Thử nhắn: Vàng hôm nay bao nhiêu, Thêm việc gửi video, Mai 9h nhắc tao gửi video. Các câu khác sẽ chuyển sang AI.", QUICK_MENU
+        );
+
+      case "/add":
+        if (!arg) return reply("Ví dụ: /add Gửi video cho khách");
+
+        await env.DB.prepare(
+          "INSERT INTO tasks (user_id, title) VALUES (?, ?)"
+        ).bind(id, arg).run();
+
+        return reply("✅ Đã thêm: " + arg);
+
+      case "/today":
+      case "/tasks": {
+        const { results } = await env.DB.prepare(
+          "SELECT * FROM tasks WHERE user_id = ? AND status = 'pending' ORDER BY id LIMIT 50"
+        ).bind(id).all();
+
+        return reply(
+          results.length
+            ? "📋 CÔNG VIỆC CẦN LÀM\n\n" +
+              results.map(t => `#${t.id} — ${t.title}`).join("\n")
+            : "🎉 Không có công việc nào đang chờ."
+        );
+      }
+
+      case "/done":
+      case "/delete": {
+        if (!/^\d+$/.test(arg)) {
+          return reply(`Ví dụ: ${cmd} 1`);
+        }
+
+        const sql = cmd === "/done"
+          ? "UPDATE tasks SET status = 'done' WHERE id = ? AND user_id = ?"
+          : "DELETE FROM tasks WHERE id = ? AND user_id = ?";
+
+        const result = await env.DB.prepare(sql)
+          .bind(Number(arg), id).run();
+
+        return reply(result.meta.changes
+          ? "✅ Đã cập nhật công việc #" + arg
+          : "Không tìm thấy công việc.");
+      }
+
+      case "/remind":
+      case "/daily": {
+        const match = arg.match(/^(\d{1,2}):(\d{2})\s+(.+)$/s);
+
+        if (!match) {
+          return reply(`Ví dụ: ${cmd} 08:30 Gửi video cho khách`);
+        }
+
+        const h = Number(match[1]);
+        const m = Number(match[2]);
+
+        if (h > 23 || m > 59) {
+          return reply("Giờ không hợp lệ.");
+        }
+
+        const message = match[3];
+        const now = Date.now();
+        const local = new Date(now + 7 * 3600000);
+
+        local.setUTCHours(h, m, 0, 0);
+
+        let due = local.getTime() - 7 * 3600000;
+
+        if (due <= now) due += 86400000;
+
+        await env.DB.prepare(
+          "INSERT INTO reminders (user_id, message, remind_at, repeat_type) VALUES (?, ?, ?, ?)"
+        ).bind(
+          id, message, new Date(due).toISOString(),
+          cmd === "/daily" ? "daily" : "once"
+        ).run();
+
+        return reply(
+          "⏰ Đã đặt lịch nhắc\n\n" +
+          "Nội dung: " + message + "\n" +
+          "Thời gian: " + formatDate(due) + "\n" +
+          (cmd === "/daily" ? "Lặp lại hằng ngày" : "Nhắc một lần")
+        );
+      }
+
+      case "/reminders": {
+        const { results } = await env.DB.prepare(
+          "SELECT * FROM reminders WHERE user_id = ? AND active = 1 ORDER BY remind_at LIMIT 50"
+        ).bind(id).all();
+
+        return reply(results.length
+          ? "🔔 LỊCH NHẮC\n\n" +
+            results.map(r =>
+              `#${r.id} — ${r.message}\n${formatDate(r.remind_at)}${r.repeat_type === "daily" ? " (hằng ngày)" : ""}`
+            ).join("\n\n")
+          : "Chưa có lịch nhắc nào.");
+      }
+
+      case "/cancel": {
+        if (!/^\d+$/.test(arg)) return reply("Ví dụ: /cancel 1");
+
+        const result = await env.DB.prepare(
+          "UPDATE reminders SET active = 0 WHERE id = ? AND user_id = ?"
+        ).bind(Number(arg), id).run();
+
+        return reply(result.meta.changes
+          ? "✅ Đã hủy lịch #" + arg
+          : "Không tìm thấy lịch.");
+      }
+  case "/usage":
+  case "/usage_week":
+  case "/usage_month":
+    return reply(await getUsage(env, id, cmd));
+    case "/gold":
+    return reply(await getGold());
+
+  case "/usd":
+    return reply(await getUSD());
+
+  case "/market":
+    return reply(await getMarket());
+      case "/weather":
+        return reply(await getWeather());
+
+      case "/news":
+        return reply(await getNews());
+
+      case "/reset":
+        await env.DB.prepare(
+          "DELETE FROM messages WHERE user_id = ?"
+        ).bind(id).run();
+
+        return reply("🧠 Đã xóa bộ nhớ hội thoại.");
+
+      case "/chat":
+        if (!arg) return reply("Mày muốn trao đổi chuyện gì?");
+        return reply(await askGPT(env, id, arg));
+
+      default:
+        if (cmd.startsWith("/")) {
+          return reply("Lệnh chưa hỗ trợ. Gõ /start để xem menu.");
+        }
+
+        return reply(await askGPT(env, id, text));
+    }
+  }
+
+  async function askGPT(env, id, text) {
+    const { results } = await env.DB.prepare(
+      "SELECT role, content FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT 12"
+    ).bind(id).all();
+
+    const { results: tasks } = await env.DB.prepare(
+      "SELECT id, title FROM tasks WHERE user_id = ? AND status = 'pending' ORDER BY id LIMIT 30"
+    ).bind(id).all();
+
+    const response = await fetch(
+      "https://api.openai.com/v1/responses",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.OPENAI_API_KEY}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: MODEL,
+          instructions:
+            "Bạn là trợ lý cá nhân, trả lời tiếng Việt tự nhiên, ngắn gọn. " +
+            "Không tuyên bố đã tạo lịch hay sửa công việc khi chưa thực hiện. " +
+            "Hướng dẫn dùng /add, /done, /remind, /daily khi cần. " +
+            "Tin tức và thời tiết thực tế dùng /news và /weather. " +
+            "Giờ Việt Nam: " + formatDate(Date.now()) +
+            "\nCông việc hiện tại (dữ liệu tham khảo): " +
+            JSON.stringify(tasks),
+          input: [
+            ...results.reverse(),
+            { role: "user", content: text }
+          ],
+          max_output_tokens: 1500,
+          store: false
+        })
+      }
+    );
+
+    if (!response.ok) {
+      return "Lỗi OpenAI HTTP " + response.status;
+    }
+
+    const data = await response.json();
+  const usage = data.usage;
+
+  if (usage) {
+    await env.DB.prepare(
+      `INSERT INTO api_usage
+      (user_id, model, input_tokens, cached_tokens, output_tokens)
+      VALUES (?, ?, ?, ?, ?)`
+    ).bind(
+      id,
+      data.model || "gpt-6-luna",
+      usage.input_tokens || 0,
+      usage.input_tokens_details?.cached_tokens || 0,
+      usage.output_tokens || 0
+    ).run();
+  }
+    const answer = (data.output || [])
+      .flatMap(x => x.content || [])
+      .filter(x => x.type === "output_text")
+      .map(x => x.text)
+      .join("\n") || "Chưa có phản hồi.";
+
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO messages (user_id, role, content) VALUES (?, 'user', ?)"
+      ).bind(id, text),
+      env.DB.prepare(
+        "INSERT INTO messages (user_id, role, content) VALUES (?, 'assistant', ?)"
+      ).bind(id, answer)
+    ]);
+
+    return answer;
+  }
+
+  async function checkReminders(env) {
+    const now = new Date().toISOString();
+
+    const { results } = await env.DB.prepare(
+      "SELECT * FROM reminders WHERE active = 1 AND remind_at <= ? AND user_id = ? ORDER BY remind_at LIMIT 10"
+    ).bind(now, env.ALLOWED_USER_ID).all();
+
+    for (const r of results) {
+      try {
+        await send(env, r.user_id,
+          "🔔 NHẮC NHỞ\n\n" + r.message);
+
+        if (r.repeat_type === "daily") {
+          let next = new Date(r.remind_at).getTime();
+
+          do {
+            next += 86400000;
+          } while (next <= Date.now());
+
+          await env.DB.prepare(
+            "UPDATE reminders SET remind_at = ? WHERE id = ?"
+          ).bind(new Date(next).toISOString(), r.id).run();
+        } else {
+          await env.DB.prepare(
+            "UPDATE reminders SET active = 0 WHERE id = ?"
+          ).bind(r.id).run();
+        }
+      } catch {
+        console.error("Reminder delivery failed:", r.id);
+      }
+    }
+  }
+
+  async function getWeather() {
+    const url =
+      "https://api.open-meteo.com/v1/forecast" +
+      "?latitude=20.8449&longitude=106.6881" +
+      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,wind_speed_10m" +
+      "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+      "&timezone=Asia%2FHo_Chi_Minh&forecast_days=1";
+
+    const res = await fetch(url);
+
+    if (!res.ok) return "Không lấy được dữ liệu thời tiết.";
+
+    const d = await res.json();
+    const c = d.current;
+
+    return "🌤 THỜI TIẾT HẢI PHÒNG\n\n" +
+      "🌡 Nhiệt độ: " + c.temperature_2m + "°C\n" +
+      "Cảm giác: " + c.apparent_temperature + "°C\n" +
+      "💧 Độ ẩm: " + c.relative_humidity_2m + "%\n" +
+      "💨 Gió: " + c.wind_speed_10m + " km/h\n" +
+      "🌧 Khả năng mưa hôm nay: " +
+      d.daily.precipitation_probability_max[0] + "%\n" +
+      "Cao nhất: " + d.daily.temperature_2m_max[0] + "°C\n" +
+      "Thấp nhất: " + d.daily.temperature_2m_min[0] + "°C\n\n" +
+      "Nguồn: Open-Meteo";
+  }
+
+  async function getNews() {
+    const res = await fetch("https://vnexpress.net/rss/tin-moi-nhat.rss");
+
+    if (!res.ok) return "Chưa lấy được tin tức.";
+
+    const xml = await res.text();
+    const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)]
+      .slice(0, 7);
+
+    const clean = s => s
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">");
+
+    if (!items.length) return "Chưa đọc được nguồn tin.";
+
+    return "📰 TIN MỚI NHẤT\n\n" +
+      items.map((item, i) => {
+        const title = item[1].match(/<title>([\s\S]*?)<\/title>/)?.[1] || "";
+        const link = item[1].match(/<link>([\s\S]*?)<\/link>/)?.[1] || "";
+        return `${i + 1}. ${clean(title)}\n${clean(link)}`;
+      }).join("\n\n") +
+      "\n\nNguồn: VnExpress";
+  }
+
+  function formatDate(value) {
+    return new Date(value).toLocaleString("vi-VN", {
+      timeZone: TZ,
+      hour12: false
+    });
+  }
+
+  async function getUsage(env, id, cmd) {
+    const periods = {
+      "/usage": [
+        ["Hôm nay", "date('now', '+7 hours')"],
+        ["Tháng này", "date('now', '+7 hours', 'start of month')"]
+      ],
+      "/usage_week": [
+        ["7 ngày gần nhất", "date('now', '+7 hours', '-6 days')"]
+      ],
+      "/usage_month": [
+        ["Tháng này", "date('now', '+7 hours', 'start of month')"]
+      ]
+    };
+
+    let text = "💰 THỐNG KÊ CHI PHÍ API\n";
+    text += "Model: GPT-6 Luna\n";
+
+    for (const [label, period] of periods[cmd]) {
+      const r = await env.DB.prepare(`
+        SELECT
+          COUNT(*) AS requests,
+          COALESCE(SUM(input_tokens), 0) AS input,
+          COALESCE(SUM(cached_tokens), 0) AS cached,
+          COALESCE(SUM(output_tokens), 0) AS output
+        FROM api_usage
+        WHERE user_id = ?
+        AND model LIKE 'gpt-6-luna%'
+        AND date(created_at, '+7 hours') >= ${period}
+      `).bind(id).first();
+
+      const usd = (
+        Math.max(0, r.input - r.cached) * 0.10 +
+        r.cached * 0.01 +
+        r.output * 0.50
+      ) / 1000000;
+
+      const vnd = usd * 26000;
+
+      text += "\n📊 " + label.toUpperCase() + "\n";
+      text += "Lượt gọi: " + r.requests + "\n";
+      text += "Input: " + r.input.toLocaleString("vi-VN") + " token\n";
+      text += "Output: " + r.output.toLocaleString("vi-VN") + " token\n";
+      text += "Cached: " + r.cached.toLocaleString("vi-VN") + " token\n";
+      text += "💵 USD: $" + usd.toFixed(6) + "\n";
+      text += "💰 VNĐ: " + vnd.toLocaleString("vi-VN", {
+        maximumFractionDigits: 2
+      }) + " đ\n";
+    }
+
+    return text + "\nChi phí ước tính, tỷ giá 26.000đ/USD.";
+  }
+
+  function marketMoney(n) {
+    return Number(n).toLocaleString("vi-VN", {
+      maximumFractionDigits: 2
+    });
+  }
+
+  async function getGold() {
+    try {
+      const response = await fetch(
+        "https://www.vang.today/api/prices"
+      );
+
+      if (!response.ok) throw new Error("HTTP " + response.status);
+
+      const data = await response.json();
+
+      const types = [
+    ["PQHN24NTT", "Vàng PNJ 24K"],
+    ["VNGSJC", "Vàng SJC"],
+    ["BTSJC", "Vàng SJC Bảo Tín"],
+    ["DOHNL", "Vàng DOJI Hà Nội"],
+    ["XAUUSD", "Vàng thế giới"]
+  ];
+      
+      let text = "🟡 GIÁ VÀNG HÔM NAY\n";
+
+      for (const [code, name] of types) {
+        const g = data.prices[code];
+
+        if (!g || g.buy == null || g.sell == null) {
+          text += "\n" + name + ": Chưa có dữ liệu\n";
+          continue;
+        }
+
+        const world = code === "XAUUSD";
+        const divisor = world ? 1 : 10;
+        const unit = world ? " USD/oz" : " đ/chỉ";
+
+        text += "\n🔸 " + name + "\n";
+        text += "Mua vào: " + marketMoney(g.buy / divisor) + unit + "\n";
+        text += "Bán ra: " + marketMoney(g.sell / divisor) + unit + "\n";
+        text += "Chênh lệch: " + marketMoney((g.sell - g.buy) / divisor) + unit + "\n";
+
+        if (g.update_time) {
+          text += "Cập nhật: " + formatDate(g.update_time * 1000) + "\n";
+        }
+      }
+
+      return text + "\nNguồn: Vang.today";
+
+    } catch (error) {
+      return "⚠️ Không lấy được giá vàng: " + error.message;
+    }
+  }
+
+  async function getUSD() {
+    try {
+      const response = await fetch(
+        "https://portal.vietcombank.com.vn/UserControls/TVPortal.TyGia/pXML.aspx?b=10",
+        { cf: { cacheEverything: true, cacheTtl: 300 } }
+      );
+
+      if (!response.ok) throw new Error("HTTP " + response.status);
+
+      const xml = await response.text();
+
+      const row = xml.match(
+        /<Exrate\b[^>]*CurrencyCode="USD"[^>]*>/i
+      )?.[0];
+
+      if (!row) throw new Error("Không tìm thấy USD");
+
+      const rate = name => {
+        const value = row.match(
+          new RegExp("\\b" + name + '="([^"]*)"')
+        )?.[1];
+
+        if (!value) throw new Error("Thiếu tỷ giá " + name);
+
+        const number = Number(value.replace(/,/g, ""));
+
+        if (!Number.isFinite(number) || number <= 0) {
+          throw new Error("Tỷ giá không hợp lệ");
+        }
+
+        return number;
+      };
+
+      const buy = rate("Buy");
+      const transfer = rate("Transfer");
+      const sell = rate("Sell");
+
+      const updated = xml.match(
+        /<DateTime>(.*?)<\/DateTime>/i
+      )?.[1] || "Không rõ";
+
+      return "💵 TỶ GIÁ USD - VIETCOMBANK\n\n" +
+        "Mua tiền mặt: " + marketMoney(buy) + " đ\n" +
+        "Mua chuyển khoản: " + marketMoney(transfer) + " đ\n" +
+        "Bán ra: " + marketMoney(sell) + " đ\n\n" +
+        "💰 QUY ĐỔI CHUYỂN KHOẢN\n" +
+        "100 USD = " + marketMoney(100 * transfer) + " đ\n" +
+        "500 USD = " + marketMoney(500 * transfer) + " đ\n" +
+        "1.000 USD = " + marketMoney(1000 * transfer) + " đ\n" +
+        "2.000 USD = " + marketMoney(2000 * transfer) + " đ\n\n" +
+        "Cập nhật: " + updated + "\n" +
+        "Nguồn: Vietcombank";
+
+    } catch (error) {
+      return "⚠️ Không lấy được tỷ giá USD: " + error.message;
+    }
+  }
+
+  async function getMarket() {
+    const [gold, usd] = await Promise.all([
+      getGold(),
+      getUSD()
+    ]);
+
+    return "📊 BẢN TIN THỊ TRƯỜNG\n\n" +
+      gold + "\n\n━━━━━━━━━━━━━━\n\n" + usd;
+  }
+
+
+// Daily check-in: independent of ordinary reminders, Vietnam local time.
+async function dailySchema(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS daily_checkins (user_id TEXT NOT NULL, kind TEXT NOT NULL, clock TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_day TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,kind))").run();
+}
+function dailyLocal(now=Date.now()) { return new Date(now+25200000).toISOString(); }
+async function dailyCommand(raw,env,id) {
+  const t=raw.toLowerCase().trim().replace(/\s+/g,' ');
+  const kind=/buổi sáng|kế hoạch|hôm nay làm gì|sáng/u.test(t)?'morning':/buổi tối|tổng kết|tồn đọng|tối/u.test(t)?'evening':null;
+  const all=/^(?:\/checkin|(?:bật|tắt) (?:daily check-in|check-in|báo cáo hằng ngày))$/u.test(t);
+  const change=kind && !/nhắc tao|nhắc tôi|nhắc mình/u.test(t) && /^(?:bật|tắt|đổi giờ|đặt|mỗi ngày|mỗi sáng|mỗi tối|\d{1,2}h|\d{1,2}:)/u.test(t) && /(?:báo cáo|tổng kết|kế hoạch|hôm nay làm gì|công việc tồn đọng)/u.test(t);
+  const preview=t==='/morning'||t==='/evening'||t==='xem kế hoạch sáng'||t==='xem tổng kết tối';
+  if(!all&&!change&&!preview) return false;
+  await dailySchema(env);
+  if(preview){await send(env,id,await dailyReport(env,id,t==='/morning'||t==='xem kế hoạch sáng'?'morning':'evening'));return true;}
+  const match=t.match(/(?:^|\s)(\d{1,2})(?:h(?:\s*(\d{2}))?|:(\d{2}))(?!\d)/u);
+  let clock=null;
+  if(match){const h=Number(match[1]),m=Number(match[2]||match[3]||0);if(h>23||m>59){await send(env,id,'Giờ không hợp lệ. Ví dụ: 07:00 hoặc 22h30.');return true;}clock=String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');}
+  if(change||t.startsWith('bật ')||t.startsWith('tắt ')){
+    const enabled=t.startsWith('tắt ')?0:1;
+    for(const k of all?['morning','evening']:[kind]){
+      await env.DB.prepare("INSERT INTO daily_checkins(user_id,kind,clock,enabled) VALUES(?,?,?,?) ON CONFLICT(user_id,kind) DO UPDATE SET clock=COALESCE(?,clock),enabled=excluded.enabled").bind(id,k,clock||(k==='morning'?'07:00':'22:00'),enabled,clock).run();
+    }
+  }
+  const {results}=await env.DB.prepare('SELECT kind,clock,enabled FROM daily_checkins WHERE user_id=? ORDER BY kind DESC').bind(id).all();
+  const lines=['morning','evening'].map(k=>{const r=results.find(x=>x.kind===k);return (k==='morning'?'☀️ Sáng':'🌙 Tối')+': '+(r?.clock||(k==='morning'?'07:00':'22:00'))+' — '+(r?.enabled?'Đang bật':'Đang tắt');});
+  await send(env,id,'📅 DAILY CHECK-IN\n\n'+lines.join('\n')+'\n\nBật báo cáo hằng ngày\nĐổi giờ tổng kết sang 23h\nTắt tổng kết buổi tối\nBật kế hoạch buổi sáng\n/morning hoặc /evening để xem thử ngay.');return true;
+}
+async function dailyReport(env,id,kind){
+  const [counts,list]=await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status='done' THEN 1 ELSE 0 END),0) AS done, COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END),0) AS pending FROM tasks WHERE user_id=?").bind(id).first(),
+    env.DB.prepare("SELECT id,title FROM tasks WHERE user_id=? AND status='pending' ORDER BY id LIMIT 20").bind(id).all()]);
+  const lines=list.results.map(t=>'#'+t.id+' — '+t.title).join('\n')||'Không có công việc tồn đọng.';
+  const tail=counts.pending>20?'\n… và '+(counts.pending-20)+' việc khác.':'';
+  if(kind==='morning')return '☀️ CHÀO BUỔI SÁNG\n\nCòn '+counts.pending+' việc chưa hoàn thành:\n'+lines+tail+'\n\nHôm nay mày định làm gì? Nhắn “Thêm việc …” để bổ sung kế hoạch.';
+  return '🌙 TỔNG KẾT CUỐI NGÀY\n\nTiến độ toàn bộ danh sách hiện tại: '+counts.done+'/'+counts.total+' đã hoàn thành.\nCòn tồn đọng: '+counts.pending+'\n\n'+lines+tail+'\n\nHôm nay mày đã làm đến đâu? Nhắn /done ID để đánh dấu việc đã xong.';
+}
+async function checkDaily(env){
+  const id=String(env.ALLOWED_USER_ID||'');if(!id)return;
+  await dailySchema(env);
+  const local=dailyLocal(),day=local.slice(0,10),clock=local.slice(11,16);
+  const {results}=await env.DB.prepare('SELECT kind,clock FROM daily_checkins WHERE user_id=? AND enabled=1 AND clock=? AND last_day<>?').bind(id,clock,day).all();
+  for(const r of results){
+    const report=await dailyReport(env,id,r.kind);
+    const claim=await env.DB.prepare('UPDATE daily_checkins SET last_day=? WHERE user_id=? AND kind=? AND enabled=1 AND clock=? AND last_day<>?').bind(day,id,r.kind,clock,day).run();
+    if(!claim.meta.changes)continue;
+    try{await send(env,id,report);}catch(e){await env.DB.prepare("UPDATE daily_checkins SET last_day='' WHERE user_id=? AND kind=? AND last_day=?").bind(id,r.kind,day).run();console.error('Daily check-in delivery failed',r.kind);}
+  }
+}
+
+async function appUser(request, env) {
+  const raw = request.headers.get("X-Telegram-Init-Data");
+  if (!raw || raw.length > 16000 || !env.TELEGRAM_BOT_TOKEN || !env.ALLOWED_USER_ID) return null;
+  const params = new URLSearchParams(raw);
+  const hash = params.get("hash");
+  if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return null;
+  params.delete("hash");
+  const entries = [...params.entries()];
+  if (new Set(entries.map(x=>x[0])).size !== entries.length) return null;
+  const check = entries.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0).map(([k,v])=>k+"="+v).join("\n");
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw",enc.encode("WebAppData"),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const secret = await crypto.subtle.sign("HMAC",key,enc.encode(env.TELEGRAM_BOT_TOKEN));
+  const verifyKey = await crypto.subtle.importKey("raw",secret,{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  if (!await crypto.subtle.verify("HMAC",verifyKey,Uint8Array.from(hash.match(/../g),x=>parseInt(x,16)),enc.encode(check))) return null;
+  const age = Date.now()/1000-Number(params.get("auth_date"));
+  if (!Number.isFinite(age)||age < -60||age > 3600) return null;
+  const user = JSON.parse(params.get("user")||"null");
+  return user && String(user.id)===String(env.ALLOWED_USER_ID) ? String(user.id) : null;
+}
+async function appApi(request,env) {
+  const json=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+  try {
+    if(request.method!=="POST") return json({error:"Method not allowed"},405);
+    const id=await appUser(request,env);
+    if(!id) return json({error:"Không xác thực được. Hãy mở lại ứng dụng từ Telegram."},403);
+    const b=await request.json();
+    const key=Number(b.id);
+    const validId=Number.isSafeInteger(key)&&key>0;
+    const title=typeof b.title==="string"?b.title.trim():"";
+    switch(b.action){
+      case "dashboard": {
+        const [tasks, reminders, usage]=await Promise.all([
+          env.DB.prepare("SELECT id,title,status FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 100").bind(id).all(),
+          env.DB.prepare("SELECT id,message,remind_at,repeat_type FROM reminders WHERE user_id=? AND active=1 ORDER BY remind_at LIMIT 100").bind(id).all(),
+          getUsage(env,id,"/usage")]);
+        return json({tasks:tasks.results,reminders:reminders.results,usage});
+      }
+      case "market": {
+        const results=await Promise.allSettled([getGold(),getUSD(),getWeather()]);
+        const value=i=>results[i].status==="fulfilled"?results[i].value:"Nguồn dữ liệu tạm thời không khả dụng.";
+        return json({gold:value(0),usd:value(1),weather:value(2)});
+      }
+      case "add":
+        if(!title||title.length>500) return json({error:"Nhập nội dung từ 1–500 ký tự."},400);
+        await env.DB.prepare("INSERT INTO tasks(user_id,title) VALUES(?,?)").bind(id,title).run(); break;
+      case "done": case "undo": case "delete":
+        if(!validId) return json({error:"ID không hợp lệ"},400);
+        if(b.action==="delete") await env.DB.prepare("DELETE FROM tasks WHERE id=? AND user_id=?").bind(key,id).run();
+        else await env.DB.prepare("UPDATE tasks SET status=? WHERE id=? AND user_id=?").bind(b.action==="done"?"done":"pending",key,id).run(); break;
+      case "cancel":
+        if(!validId) return json({error:"ID không hợp lệ"},400);
+        await env.DB.prepare("UPDATE reminders SET active=0 WHERE id=? AND user_id=?").bind(key,id).run(); break;
+      case "remind": {
+        if(!title||title.length>500||typeof b.time!=="string"||!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time)) return json({error:"Nhập nội dung và giờ hợp lệ."},400);
+        const [h,m]=b.time.split(":").map(Number); const now=Date.now(); const local=new Date(now+25200000); local.setUTCHours(h,m,0,0); let due=local.getTime()-25200000; if(due<=now)due+=86400000;
+        await env.DB.prepare("INSERT INTO reminders(user_id,message,remind_at,repeat_type) VALUES(?,?,?,?)").bind(id,title,new Date(due).toISOString(),b.daily===true?"daily":"once").run(); break;
+      }
+      default:return json({error:"Lệnh không hợp lệ"},400);
+    }
+    return json({ok:true});
+  } catch(e){console.error("Mini App request failed",e.message);return json({error:"Không xử lý được yêu cầu. Thử lại sau."},500);}
+}
+
+const APP_HTML = "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>My Life</title><script src=\"https://telegram.org/js/telegram-web-app.js\"></script><style>\n*{box-sizing:border-box}body{margin:0;background:#10141c;color:#edf1f7;font:15px system-ui,sans-serif}main{max-width:760px;margin:auto;padding:24px 16px 110px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}h1{font-size:34px;margin:3px 0;letter-spacing:-1.5px}small,.muted{color:#a2aec0}h2{font-size:17px;margin:0 0 14px}section{background:#1b2330;border:1px solid #293446;border-radius:20px;padding:18px;margin-bottom:14px}button,input{font:inherit}button{background:#34445a;color:#f4f7fb;border:0;border-radius:12px;padding:11px 14px;cursor:pointer}button.primary{background:#8ce1bd;color:#102b22;font-weight:700}button:disabled{opacity:.5}input{width:100%;background:#101720;border:1px solid #3b485c;color:white;border-radius:12px;padding:12px;min-width:0}form{display:flex;gap:8px;flex-wrap:wrap}form input[type=text]{flex:1;min-width:150px}form input[type=time]{width:120px}label{display:flex;align-items:center;gap:8px}input[type=checkbox]{width:auto}.item{display:flex;gap:8px;align-items:center;padding:12px 0;border-bottom:1px solid #303a49}.item:last-child{border:0}.item span{flex:1;overflow-wrap:anywhere}.item button{padding:8px 10px}.done{text-decoration:line-through;color:#9ba8b8}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px}.grid section{margin:0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.65;margin:0}nav{position:fixed;bottom:0;left:0;right:0;background:#171e29;border-top:1px solid #303a49;display:flex;justify-content:center;gap:5px;padding:10px 8px calc(10px + env(safe-area-inset-bottom))}nav button{background:transparent;color:#a2aec0;font-size:13px;padding:12px 8px}nav button.active{color:#8ce1bd;background:#263b38}.metric{font-size:32px;font-weight:700;color:#8ce1bd}.error{color:#ffb1a9;white-space:pre-wrap} [hidden]{display:none!important} .bar{height:6px;background:#354256;border-radius:8px;overflow:hidden;margin:12px 0}.bar i{display:block;background:#8ce1bd;height:100%}\n</style></head><body><main><header><div><small>TRỢ LÝ CÁ NHÂN</small><h1>My Life</h1><div class=\"muted\" id=\"date\"></div></div><button id=\"refresh\">↻ Làm mới</button></header><p id=\"status\" role=\"status\"></p><div id=\"content\" hidden><div id=\"home\" class=\"page\"><section><h2>Tiến độ công việc</h2><div class=\"metric\" id=\"count\">—</div><div class=\"bar\"><i id=\"progress\"></i></div><div class=\"muted\">Trong tối đa 100 công việc gần nhất</div></section><section><h2>Thời tiết Hải Phòng</h2><pre id=\"weather\">Đang tải…</pre></section><section><h2>Chi phí AI</h2><pre id=\"usage\"></pre></section></div><div id=\"market\" class=\"page\" hidden><div class=\"grid\"><section><h2>Vàng · theo chỉ</h2><pre id=\"gold\">Đang tải…</pre></section><section><h2>USD · Vietcombank</h2><pre id=\"usd\">Đang tải…</pre></section></div></div><div id=\"work\" class=\"page\" hidden><section><h2>Công việc</h2><form id=\"taskform\"><input id=\"tasktitle\" type=\"text\" maxlength=\"500\" placeholder=\"Thêm công việc…\" required><button class=\"primary\">Thêm</button></form><div id=\"tasks\"></div></section></div><div id=\"schedule\" class=\"page\" hidden><section><h2>Lịch nhắc (giờ Việt Nam)</h2><form id=\"remform\"><input id=\"remtitle\" type=\"text\" maxlength=\"500\" placeholder=\"Nội dung nhắc\" required><input id=\"remtime\" type=\"time\" required><label><input id=\"daily\" type=\"checkbox\">Hằng ngày</label><button class=\"primary\">Đặt lịch</button></form><p class=\"muted\">Chọn giờ tiếp theo trong hôm nay hoặc ngày mai.</p><div id=\"reminders\"></div></section></div></div></main><nav id=\"nav\" hidden><button data-page=\"home\" class=\"active\">⌂ Tổng quan</button><button data-page=\"market\">◇ Thị trường</button><button data-page=\"work\">✓ Công việc</button><button data-page=\"schedule\">◷ Lịch nhắc</button></nav><script>\nconst $=id=>document.getElementById(id),tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();const init=tg?.initData||'';let busy=false; $('date').textContent=new Date().toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',weekday:'long',day:'numeric',month:'long'});\nasync function api(action,extra={}){const r=await fetch('/app/api',{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':init},body:JSON.stringify({action,...extra})});const d=await r.json();if(!r.ok)throw Error(d.error||'Lỗi kết nối');return d;}\nfunction status(t,error=false){$('status').textContent=t;$('status').className=error?'error':'muted'}\nfunction button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;return b;}\nfunction render(d){$('usage').textContent=d.usage;const done=d.tasks.filter(t=>t.status==='done').length;$('count').textContent=done+' / '+d.tasks.length;$('progress').style.width=(d.tasks.length?done/d.tasks.length*100:0)+'%';$('tasks').replaceChildren();$('reminders').replaceChildren();if(!d.tasks.length)$('tasks').textContent='Chưa có công việc.';if(!d.reminders.length)$('reminders').textContent='Chưa có lịch nhắc.';for(const t of d.tasks){const row=document.createElement('div');row.className='item';const label=document.createElement('span');label.textContent=t.title;if(t.status==='done')label.className='done';row.append(label,button(t.status==='done'?'Hoàn tác':'✓',()=>mutate(t.status==='done'?'undo':'done',{id:t.id})),button('Xóa',()=>{if(confirm('Xóa công việc này?'))mutate('delete',{id:t.id})}));$('tasks').append(row)}for(const r of d.reminders){const row=document.createElement('div');row.className='item';const label=document.createElement('span');label.textContent=r.message+' · '+new Date(r.remind_at).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})+(r.repeat_type==='daily'?' · Hằng ngày':'');row.append(label,button('Hủy',()=>{if(confirm('Hủy lịch nhắc này?'))mutate('cancel',{id:r.id})}));$('reminders').append(row)}}\nasync function refresh(market=true){const d=await api('dashboard');render(d);$('content').hidden=false;$('nav').hidden=false;if(market){try{const m=await api('market');for(const k of ['gold','usd','weather'])$(k).textContent=m[k]}catch(e){for(const k of ['gold','usd','weather'])$(k).textContent=e.message}}}\nasync function run(fn){if(busy)return;busy=true;$('refresh').disabled=true;status('Đang xử lý…');try{await fn();status('Đã cập nhật')}catch(e){status(e.message,true)}finally{busy=false;$('refresh').disabled=false}}\nfunction mutate(action,data,form){return run(async()=>{await api(action,data);if(form)form.reset();await refresh(false)})}\n$('refresh').onclick=()=>run(()=>refresh());$('taskform').onsubmit=e=>{e.preventDefault();mutate('add',{title:$('tasktitle').value},e.target)};$('remform').onsubmit=e=>{e.preventDefault();mutate('remind',{title:$('remtitle').value,time:$('remtime').value,daily:$('daily').checked},e.target)};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==b.dataset.page);document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x===b))});if(init)run(()=>refresh());else status('Hãy mở My Life từ nút Menu trong Telegram. Dữ liệu cá nhân không hiển thị ngoài Telegram.',true);\n</script></body></html>";
