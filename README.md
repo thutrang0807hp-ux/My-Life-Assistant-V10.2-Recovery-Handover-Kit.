@@ -13,3 +13,5 @@ Bàn giao ngày 03/12/2026. Bot cá nhân tiếng Việt, một người dùng. 
 - `old-versions/`: code cũ để đối chiếu/rollback, không mặc định deploy.
 
 Không cần lưu cả cuộc chat. Lưu ZIP này ở ít nhất hai nơi, cùng bản export D1 riêng. Không đưa token, key hoặc dữ liệu cá nhân lên repo công khai. Không có bản sao database production trong ZIP này.
+## Current recovery source: V11.9
+Use `code/worker.mjs` or `code/worker.txt`. V11–V11.9 snapshots are in `versions/`; V10.2 remains in `old-versions/`. Repository readback verified against retrieved source text. Production deployment and D1 behavior not independently tested.
