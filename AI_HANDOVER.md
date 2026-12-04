@@ -14,3 +14,5 @@
 Backup JSON chưa đầy đủ; xác nhận không nhất thiết phủ mọi đường ghi; Cron check-in đúng phút có thể bỏ lỡ; usage chưa phản ánh đủ phí; web/model cần xác minh khả dụng; voice có thể nhận sai tên/giờ; webhook retry chưa được chứng minh idempotent toàn bộ. Không tự sửa những điểm này trong bản bàn giao.
 
 Prompt dùng khi mở chat mới: “Đây là bộ bàn giao My Life Assistant V10.2. Đọc README, AI_HANDOVER và code hiện tại. Giữ nguyên dữ liệu và quyết định thiết kế. Lỗi/yêu cầu mới của tôi là: [mô tả]. Hãy xác định nguyên nhân, đề xuất patch nhỏ, kiểm tra cú pháp và nói rõ phần chưa kiểm thử.”
+## V11.9 handover
+Current source: `code/worker.mjs`. Preserve task IDs, deadlines, progress and priorities when renaming. Priority convention: red high, yellow medium, green low. Interpret natural language, clarify ambiguous task references, and confirm actual D1 writes before claiming success. Follow-up and reporting features require existing D1 and cron. Inspect actual source before changing behavior. Live tests remain outstanding.
