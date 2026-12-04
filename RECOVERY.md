@@ -17,3 +17,5 @@ Tạo Worker mới hoặc dùng Worker hiện có; gắn D1 production đúng bi
 - Web có nguồn, ảnh/PDF không tự tạo task, giá vàng/USD đúng đơn vị.
 - Xem Observability lỗi scheduled/POST; kiểm tra usage và hóa đơn thật.
 Rollback: lưu backup trước; chọn bản cũ tương thích schema, không xóa bảng mới; test lại. Không coi node --check là test tích hợp.
+## V11.9 recovery
+Use current source under `code/`. Preserve existing D1 data and secret bindings; export D1 before migration. V11 series snapshots are under `versions/`. V10.2 rollback source is under `old-versions/`. Do not assume a source rollback reverses database migrations. Verify Telegram webhook, cron, task rename, priorities and follow-ups after deployment.
