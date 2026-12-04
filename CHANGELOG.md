@@ -11,3 +11,15 @@
 - V10: voice transcription, web search, price alerts, UI nhẹ.
 - V10.1: inline confirmation, chống lặp xác nhận.
 - V10.2: voice transcript chuyển sang xử lý text, chặn voice xác nhận; người dùng báo deploy xong, chưa có kết quả test sau deploy trong cuộc chat.
+## V11 series
+- V11: scheduled reports.
+- V11.1: ring gold alerts.
+- V11.2: multi-day schedules and news topics.
+- V11.3: local time context.
+- V11.4: task completion reporting.
+- V11.5: proactive follow-ups.
+- V11.6: follow-up toggle.
+- V11.7: three priority levels.
+- V11.8: natural-language priority.
+- V11.9: task rename support.
+These are intended release features; live integration tests remain outstanding.
